@@ -2,18 +2,40 @@ name: Build Patricia OEX APK
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/build-patricia.yml']
+    paths:
+      - .github/workflows/build-patricia.yml
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.2.12479018"
+
       - name: Build APK
         shell: bash
         run: |
           set -euo pipefail
           PKG=com.patricia.oex
-          W="$PWD/work"; mkdir -p "$W"; cd "$W"
+          W="$GITHUB_WORKSPACE/work"
+          mkdir -p "$W"
+          cd "$W"
 
           # Source engine (commit dikunci supaya hasil konsisten)
           git init -q src && cd src
@@ -22,7 +44,7 @@ jobs:
           cd "$W"
 
           # Compile engine untuk HP ARM64
-          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          TC="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p apk/lib/arm64-v8a
           cd src/engine
           "$TC/aarch64-linux-android21-clang" -O3 -c src/fathom/src/tbprobe.c -o "$W/tbprobe.o"
@@ -30,6 +52,7 @@ jobs:
             -Wl,-z,max-page-size=16384 src/patricia.cpp "$W/tbprobe.o" -lm \
             -o "$W/apk/lib/arm64-v8a/libpatricia.so"
           "$TC/llvm-strip" "$W/apk/lib/arm64-v8a/libpatricia.so"
+          "$TC/llvm-readelf" -h "$W/apk/lib/arm64-v8a/libpatricia.so" | grep -q 'Machine:.*AArch64'
           cd "$W"
 
           # File aplikasi Android (format Open Exchange / OEX)
@@ -105,7 +128,7 @@ jobs:
           JAVA
 
           # Rakit dan tanda tangani APK
-          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
           JAR="$ANDROID_HOME/platforms/android-34/android.jar"
           "$BT/aapt2" compile --dir res -o res.zip
           "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -A assets res.zip -o base.apk
@@ -115,12 +138,14 @@ jobs:
           zip -qj unaligned.apk dex/classes.dex
           (cd apk && zip -qr ../unaligned.apk lib)
           "$BT/zipalign" -f 4 unaligned.apk aligned.apk
-          keytool -genkeypair -keystore k.jks -storepass patricia -keypass patricia -alias p \
+          SIGNING_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore k.jks -storepass "$SIGNING_PASSWORD" -keypass "$SIGNING_PASSWORD" -alias p \
             -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Patricia
-          "$BT/apksigner" sign --ks k.jks --ks-pass pass:patricia --out Patricia-OEX.apk aligned.apk
-          "$BT/apksigner" verify Patricia-OEX.apk
+          "$BT/apksigner" sign --ks k.jks --ks-pass "pass:$SIGNING_PASSWORD" --out Patricia-OEX.apk aligned.apk
+          "$BT/apksigner" verify --verbose Patricia-OEX.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: Patricia-OEX-APK
           path: work/Patricia-OEX.apk
+          if-no-files-found: error
